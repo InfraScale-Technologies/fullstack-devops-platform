@@ -1,0 +1,102 @@
+name: Build, Push and Deploy to EKS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - 'database/**'
+      - 'helm/**'
+      - '.github/workflows/deploy.yaml'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.GITHUB_OIDC_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push immutable images
+        env:
+          FRONTEND_REPO: ${{ vars.ECR_FRONTEND }}
+          BACKEND_REPO: ${{ vars.ECR_BACKEND }}
+          DATABASE_REPO: ${{ vars.ECR_DATABASE }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t "$FRONTEND_REPO:$IMAGE_TAG" ./frontend
+          docker build -t "$BACKEND_REPO:$IMAGE_TAG" ./backend
+          docker build -t "$DATABASE_REPO:$IMAGE_TAG" ./database
+          docker push "$FRONTEND_REPO:$IMAGE_TAG"
+          docker push "$BACKEND_REPO:$IMAGE_TAG"
+          docker push "$DATABASE_REPO:$IMAGE_TAG"
+
+      - name: Configure kubectl
+        run: aws eks update-kubeconfig --region "${{ vars.AWS_REGION }}" --name "${{ vars.EKS_CLUSTER_NAME }}"
+
+      - name: Create namespace and database secret
+        env:
+          DB_USER: ${{ secrets.POSTGRES_USER }}
+          DB_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          DB_NAME: ${{ secrets.POSTGRES_DB }}
+        run: |
+          test -n "$DB_USER" && test -n "$DB_PASSWORD" && test -n "$DB_NAME"
+          kubectl create namespace fullstack --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n fullstack create secret generic postgres-secret \
+            --from-literal=POSTGRES_USER="$DB_USER" \
+            --from-literal=POSTGRES_PASSWORD="$DB_PASSWORD" \
+            --from-literal=POSTGRES_DB="$DB_NAME" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy PostgreSQL
+        run: |
+          helm upgrade --install postgresql ./helm/postgresql \
+            --namespace fullstack \
+            --set-string image.repository="${{ vars.ECR_DATABASE }}" \
+            --set-string image.tag="${{ github.sha }}" \
+            --wait --timeout 10m
+
+      - name: Deploy backend
+        run: |
+          helm upgrade --install backend ./helm/backend \
+            --namespace fullstack \
+            --set-string image.repository="${{ vars.ECR_BACKEND }}" \
+            --set-string image.tag="${{ github.sha }}" \
+            --wait --timeout 5m
+
+      - name: Deploy frontend
+        run: |
+          helm upgrade --install frontend ./helm/frontend \
+            --namespace fullstack \
+            --set-string image.repository="${{ vars.ECR_FRONTEND }}" \
+            --set-string image.tag="${{ github.sha }}" \
+            --wait --timeout 5m
+
+      - name: Deploy ingress
+        run: |
+          helm upgrade --install platform ./helm/platform \
+            --namespace fullstack --wait --timeout 5m
+
+      - name: Verify rollout
+        run: |
+          kubectl rollout status deployment/backend -n fullstack --timeout=180s
+          kubectl rollout status deployment/frontend -n fullstack --timeout=180s
+          kubectl get pods,svc,ingress -n fullstack

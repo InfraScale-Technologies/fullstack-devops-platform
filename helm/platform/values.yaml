@@ -1,0 +1,12 @@
+ingress:
+  enabled: true
+  name: fullstack
+  className: alb
+  scheme: internet-facing
+  targetType: ip
+  healthcheckPath: /healthz
+  certificateArn: ""
+  hostname: ""
+  sslRedirect: false
+  frontendService: frontend
+  backendService: backend

@@ -1,3 +1,4 @@
+
 name: CI - Test and Build
 
 on:
@@ -14,12 +15,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
       - name: Install backend dependencies
         working-directory: backend
         run: npm install --no-audit --no-fund
+
       - name: Run backend tests
         working-directory: backend
         run: npm test
@@ -28,9 +32,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
       - name: Build frontend
         working-directory: frontend
         run: npm install --no-audit --no-fund && npm run build
@@ -40,7 +46,9 @@ jobs:
     needs: [backend-test, frontend-build]
     steps:
       - uses: actions/checkout@v4
+
       - name: Build container images
         run: |
           docker build -t frontend:test ./frontend
-          docker build -t backend:test ./backend\n          docker build -t database:test ./database
+          docker build -t backend:test ./backend
+          docker build -t database:test ./database

@@ -79,8 +79,7 @@ jobs:
 
     needs: [backend-test, frontend-build, docker-build]
 
-    # Only push images when code is pushed to main.
-    # Pull requests will run CI but will not push images.
+    # Only push images when code is pushed to main
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 
     permissions:
@@ -95,6 +94,20 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
 
+      # DEBUG: Inspect GitHub OIDC claims
+      - name: Debug GitHub OIDC claims
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const token = await core.getIDToken('sts.amazonaws.com');
+            const payload = JSON.parse(
+              Buffer.from(token.split('.')[1], 'base64url').toString()
+            );
+
+            console.log("OIDC issuer:", payload.iss);
+            console.log("OIDC subject:", payload.sub);
+            console.log("OIDC audience:", payload.aud);
+
       # Authenticate GitHub Actions with AWS using OIDC
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -102,23 +115,27 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # Verify AWS authentication
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
       # Login to Amazon ECR
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      # Build frontend image with ECR tags
+      # Build frontend image
       - name: Build frontend image
         run: |
           docker build -t $ECR_REGISTRY/frontend:${GITHUB_SHA} ./frontend
           docker tag $ECR_REGISTRY/frontend:${GITHUB_SHA} $ECR_REGISTRY/frontend:latest
 
-      # Build backend image with ECR tags
+      # Build backend image
       - name: Build backend image
         run: |
           docker build -t $ECR_REGISTRY/backend:${GITHUB_SHA} ./backend
           docker tag $ECR_REGISTRY/backend:${GITHUB_SHA} $ECR_REGISTRY/backend:latest
 
-      # Build database image with ECR tags
+      # Build database image
       - name: Build database image
         run: |
           docker build -t $ECR_REGISTRY/database:${GITHUB_SHA} ./database
